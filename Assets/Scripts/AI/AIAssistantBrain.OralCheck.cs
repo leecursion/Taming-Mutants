@@ -8,8 +8,8 @@ public partial class AIAssistantBrain
     public bool useOralCheck = true;
     public OralCheckClient oralCheckClient;
     [Min(0)] public int maxOralRetries = 1;
-    [Tooltip("마이크가 없는 PC에서도 확인 패널에 직접 입력할 수 있다. 기본값은 기존 음성 전용 동작을 유지한다.")]
-    public bool allowTypedOralAnswersWithoutMicrophone;
+    [Tooltip("마이크가 없는 PC에서도 확인 패널에 직접 입력할 수 있다.")]
+    public bool allowTypedOralAnswersWithoutMicrophone = true;
     public string oralIntroLine = "마지막으로 연구원님의 생각을 들려주세요.";
     public string oralListenPrompt = "마이크로 말한 뒤, 알아들은 내용이 맞는지 확인해 주세요. 글로 고쳐도 괜찮아요.";
     public string oralPassLine = "왜 통했는지 자기 말로 잘 설명하셨어요.";
@@ -31,6 +31,10 @@ public partial class AIAssistantBrain
     public float OralSecondsRemaining => Mathf.Max(0f, _oralDraft.Deadline - Time.realtimeSinceStartup);
     public bool OralIsRecording => _oralSpeech != null && _oralSpeech.IsListening;
     public bool OralIsTranscribing => _oralSpeech != null && _oralSpeech.IsTranscribing;
+    public bool CanRecordOralAnswer => _oralSpeech != null &&
+        _oralSpeech.isActiveAndEnabled && _oralSpeech.IsConfigured;
+    private string OralAnswerPrompt => CanRecordOralAnswer ? oralListenPrompt :
+        "질문 아래 입력란에 생각을 적고 보내기를 눌러 주세요.";
 
     private readonly OralAnswerDraft _oralDraft = new OralAnswerDraft();
     private QuestDefinition _oralQuest;
@@ -54,8 +58,8 @@ public partial class AIAssistantBrain
         var voice = FindFirstObjectByType<VoiceInputController>();
         _oralSpeech = voice != null && voice.assistant == this ? voice.speechToText : null;
         bool canSpeak = _oralSpeech != null && _oralSpeech.isActiveAndEnabled && _oralSpeech.IsConfigured;
-        if (oralCheckClient == null || !oralCheckClient.IsConfigured ||
-            (!canSpeak && !allowTypedOralAnswersWithoutMicrophone)) return;
+        // 채점 서버가 없어도 질문과 답변은 받는다. 채점 불가는 제출 후 별도로 안내한다.
+        if (!canSpeak && !allowTypedOralAnswersWithoutMicrophone) return;
 
         OralRunId++;
         _oralQuest = quest;
@@ -98,6 +102,13 @@ public partial class AIAssistantBrain
             if (streak >= 6) { _oralSpeechSettled = true; yield break; }
             yield return null;
         }
+        // 음성/설명 대기 제한은 퀴즈의 제한 시간이 아니다. 낭독이 지연돼도
+        // 질문은 패널에서 읽고 답할 수 있도록 다음 단계로 진행한다.
+        if (OralCurrent(generation, run) && !_oralSkip)
+        {
+            if (bubble != null) bubble.Hide();
+            _oralSpeechSettled = true;
+        }
     }
 
     private IEnumerator OralCheckRoutine(int generation, int run)
@@ -112,7 +123,7 @@ public partial class AIAssistantBrain
             {
                 Speak(oralIntroLine);
                 Speak(OralQuestion);
-                Speak(oralListenPrompt);
+                Speak(OralAnswerPrompt);
             }
             while (OralCurrent(generation, run) && !_oralSkip && _oralSpeechSettled)
             {
@@ -206,7 +217,7 @@ public partial class AIAssistantBrain
                 OralQuestion = concept != null && !string.IsNullOrWhiteSpace(concept.retryQuestion)
                     ? concept.retryQuestion : check.question;
                 Speak(OralQuestion);
-                Speak(oralListenPrompt);
+                Speak(OralAnswerPrompt);
             }
 
             if (!OralCurrent(generation, run)) yield break;
@@ -267,7 +278,7 @@ public partial class AIAssistantBrain
 
     public void RetryOralRecording()
     {
-        if (!IsAwaitingOralAnswer) return;
+        if (!IsAwaitingOralAnswer || !CanRecordOralAnswer) return;
         if (_oralSpeech != null) _oralSpeech.Cancel();
         EditOralAnswer("");
         OralFeedback = "괜찮아요. 마이크를 누르고 다시 말해 주세요.";

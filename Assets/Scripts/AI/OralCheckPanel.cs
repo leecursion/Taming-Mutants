@@ -157,7 +157,7 @@ public sealed class OralCheckPanel : MonoBehaviour
         }
         _input.interactable = answering && !_brain.OralIsRecording && !_brain.OralIsTranscribing;
         _send.gameObject.SetActive(answering);
-        _retry.gameObject.SetActive(answering);
+        _retry.gameObject.SetActive(answering && _brain.CanRecordOralAnswer);
         _send.interactable = answering && !string.IsNullOrWhiteSpace(_input.text) &&
             !_brain.OralIsRecording && !_brain.OralIsTranscribing;
         _retry.interactable = answering && !_brain.OralIsTranscribing;
