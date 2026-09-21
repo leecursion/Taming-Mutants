@@ -50,6 +50,7 @@ public class QuestSession : MonoBehaviour
 
     public bool IsRunning => CurrentQuest != null && !IsCompleted;
     public bool IsCompleted { get; private set; }
+    public bool IsCompletionPending { get; private set; }
 
     // Keep solved cases across case switches and retries within this play session.
     private readonly HashSet<string> _completedQuestIds = new HashSet<string>();
@@ -79,6 +80,7 @@ public class QuestSession : MonoBehaviour
 
     private void OnDisable()
     {
+        CancelPendingCompletion();
         if (proteinLoader != null) proteinLoader.OnLoaded -= HandleStructureLoaded;
     }
 
@@ -98,6 +100,7 @@ public class QuestSession : MonoBehaviour
 
         CurrentQuest = quest;
         IsCompleted = false;
+        IsCompletionPending = false;
 
         ApplyQuestToScene(quest);
         OnQuestStarted?.Invoke(quest);
@@ -115,20 +118,18 @@ public class QuestSession : MonoBehaviour
     /// <summary>현재 단계를 완료 처리하고 다음 단계로 넘어간다. 마지막이면 퀘스트를 끝낸다.</summary>
     public void CompleteCurrentStage()
     {
-        if (!IsRunning) return;
+        if (!IsRunning || IsCompletionPending) return;
+
+        if (CurrentStage >= LastStage)
+        {
+            RequestQuestCompletion();
+            return;
+        }
 
         QuestManagerSpatialUI.QuestStage finished = CurrentStage;
         CurrentProgress = 1f;
         PushToPanel();
         OnStageCompleted?.Invoke(finished);
-
-        if (finished >= LastStage)
-        {
-            IsCompleted = true;
-            if (!string.IsNullOrEmpty(CurrentQuest.questId)) _completedQuestIds.Add(CurrentQuest.questId);
-            OnQuestCompleted?.Invoke(CurrentQuest);
-            return;
-        }
 
         EnterStage(finished + 1);
     }
@@ -137,8 +138,41 @@ public class QuestSession : MonoBehaviour
     public void CompleteVerifiedQuest(string questId)
     {
         if (!IsRunning || CurrentQuest.questId != questId) return;
+        RequestQuestCompletion();
+    }
+
+    private void RequestQuestCompletion()
+    {
+        if (!IsRunning || IsCompletionPending) return;
+        var brain = FindFirstObjectByType<AIAssistantBrain>();
+        var check = CurrentQuest.oralCheck;
+        if (check != null && check.enabled && (brain == null || brain.session != this))
+        {
+            Debug.LogError("[QuestSession] 사건 완료 질문을 표시할 AI 비서 연결이 없습니다.", this);
+            return;
+        }
+
+        IsCompletionPending = true;
+        if (brain != null && brain.session == this && brain.RequireCompletionOralCheck()) return;
+        FinishPendingCompletion();
+    }
+
+    internal void CancelPendingCompletion() => IsCompletionPending = false;
+
+    // 질문 결과를 확인했거나 질문이 비활성화된 경우에만 확정한다.
+    // 취소/사건 변경은 완료로 취급하지 않는다.
+    internal void FinishPendingCompletion()
+    {
+        if (!IsRunning || !IsCompletionPending) return;
+        IsCompletionPending = false;
         CurrentStage = LastStage;
-        CompleteCurrentStage();
+        CurrentProgress = 1f;
+        IsCompleted = true;
+        var completedQuest = CurrentQuest;
+        PushToPanel();
+        if (!string.IsNullOrEmpty(completedQuest.questId)) _completedQuestIds.Add(completedQuest.questId);
+        OnStageCompleted?.Invoke(LastStage);
+        OnQuestCompleted?.Invoke(completedQuest);
     }
 
     /// <summary>단계를 건너뛰거나 되돌릴 때 쓴다. (디버그, 또는 퀘스트 재개)</summary>

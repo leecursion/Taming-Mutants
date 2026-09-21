@@ -43,6 +43,9 @@ public sealed class OralCheckPanel : MonoBehaviour
         scaler.referenceResolution = new Vector2(1920, 1080);
         scaler.matchWidthOrHeight = 0.5f;
         _group = gameObject.AddComponent<CanvasGroup>();
+        _group.alpha = 0f;
+        _group.interactable = false;
+        _group.blocksRaycasts = false;
 
         _panel = Rect("Research note", transform, 24, 120, 460, 760);
         var background = _panel.gameObject.AddComponent<Image>();
@@ -109,7 +112,8 @@ public sealed class OralCheckPanel : MonoBehaviour
             _completedAt = -1f;
         }
         var phase = _brain.OralPhase;
-        bool visible = phase != OralCheckPhase.Hidden && phase != OralCheckPhase.Explaining &&
+        bool visible = phase != OralCheckPhase.Hidden &&
+            (phase != OralCheckPhase.Explaining || _brain.IsOralNoteReady) &&
             (_director == null || !_director.IsTransitioning);
         _group.alpha = visible ? 1f : 0f;
         _group.interactable = visible;

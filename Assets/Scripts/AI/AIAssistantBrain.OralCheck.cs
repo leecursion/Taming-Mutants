@@ -16,6 +16,7 @@ public partial class AIAssistantBrain
     public string oralSkipLine = "지금은 설명을 정리하고 다음으로 넘어갈게요.";
     public bool IsAwaitingOralAnswer => _oralDraft.IsOpen;
     public bool IsOralCheckActive => _oralQuest != null;
+    public bool IsOralNoteReady { get; private set; }
     public int ConversationGeneration => _conversationGeneration;
     public int OralRunId { get; private set; }
     public OralCheckPhase OralPhase { get; private set; }
@@ -38,6 +39,7 @@ public partial class AIAssistantBrain
 
     private readonly OralAnswerDraft _oralDraft = new OralAnswerDraft();
     private QuestDefinition _oralQuest;
+    private bool _completionOralReviewed;
     private DockingQuestCatalog _oralCatalog;
     private SpeechToTextBackend _oralSpeech;
     private Coroutine _oralRoutine;
@@ -50,16 +52,35 @@ public partial class AIAssistantBrain
         // 교정제 하나의 성공은 CFTR 단계 완료가 아니다.
         if (!useOralCheck || IsOralCheckActive || !result.IsSuccess ||
             result.Compound == null || !result.Compound.completes_stage || session == null) return;
+        RequireCompletionOralCheck();
+    }
+
+    /// <summary>모든 완료 경로가 공유한다. true면 질문 결과 노트를 닫을 때까지 완료를 보류한다.</summary>
+    public bool RequireCompletionOralCheck()
+    {
+        if (session == null || _completionOralReviewed || !useOralCheck) return false;
+        if (IsOralCheckActive || OralPhase != OralCheckPhase.Hidden) return true;
         var quest = session.CurrentQuest;
         var check = quest != null ? quest.oralCheck : null;
-        if (check == null || !check.enabled || string.IsNullOrWhiteSpace(check.question) ||
-            string.IsNullOrWhiteSpace(check.criteria)) return;
+        if (check == null || !check.enabled) return false;
+        if (!isActiveAndEnabled || string.IsNullOrWhiteSpace(check.question) ||
+            string.IsNullOrWhiteSpace(check.criteria))
+        {
+            Debug.LogError("[AIAssistantBrain] 사건 완료 질문 설정을 확인해 주세요.", this);
+            session.CancelPendingCompletion();
+            return true;
+        }
         if (oralCheckClient == null) oralCheckClient = OralCheckClient.Ensure();
         var voice = FindFirstObjectByType<VoiceInputController>();
         _oralSpeech = voice != null && voice.assistant == this ? voice.speechToText : null;
         bool canSpeak = _oralSpeech != null && _oralSpeech.isActiveAndEnabled && _oralSpeech.IsConfigured;
         // 채점 서버가 없어도 질문과 답변은 받는다. 채점 불가는 제출 후 별도로 안내한다.
-        if (!canSpeak && !allowTypedOralAnswersWithoutMicrophone) return;
+        if (!canSpeak && !allowTypedOralAnswersWithoutMicrophone)
+        {
+            Debug.LogError("[AIAssistantBrain] 사건 완료 질문에 답할 음성 또는 글 입력이 필요합니다.", this);
+            session.CancelPendingCompletion();
+            return true;
+        }
 
         OralRunId++;
         _oralQuest = quest;
@@ -67,10 +88,11 @@ public partial class AIAssistantBrain
         _oralRetries = 0;
         _oralSkip = false;
         OralOutcome = OralCheckOutcome.None;
+        IsOralNoteReady = false;
         OralPhase = OralCheckPhase.Explaining;
         OralQuestTitle = quest.title;
         OralQuestion = check.question;
-        OralFeedback = "도킹 결과를 함께 살펴보고 있어요.";
+        OralFeedback = "사건을 마무리하기 전에 설명을 함께 정리하고 있어요.";
         OralEvidence = "";
         OralSubmittedAnswer = "";
         OralCheckPanel.Ensure(this);
@@ -78,6 +100,7 @@ public partial class AIAssistantBrain
         // 다른 이벤트 구독자가 이미 예약한 전환까지 보류한다.
         if (_oralCatalog != null) _oralCatalog.SuspendAutoAdvance(this);
         _oralRoutine = StartCoroutine(OralCheckRoutine(_conversationGeneration, OralRunId));
+        return true;
     }
 
     private bool OralCurrent(int generation, int run) =>
@@ -122,8 +145,15 @@ public partial class AIAssistantBrain
             if (_oralSpeechSettled && !_oralSkip)
             {
                 Speak(oralIntroLine);
-                Speak(OralQuestion);
-                Speak(OralAnswerPrompt);
+                // 도킹 설명과 생각을 묻는 안내가 끝난 뒤 노트를 연다.
+                yield return WaitForOralSpeech(generation, run);
+                if (!OralCurrent(generation, run)) yield break;
+                if (!_oralSkip)
+                {
+                    IsOralNoteReady = true;
+                    Speak(OralQuestion);
+                    Speak(OralAnswerPrompt);
+                }
             }
             while (OralCurrent(generation, run) && !_oralSkip && _oralSpeechSettled)
             {
@@ -304,6 +334,7 @@ public partial class AIAssistantBrain
     /// </summary>
     public void DismissOralResult()
     {
+        bool reviewed = OralPhase == OralCheckPhase.Completed;
         if (IsOralCheckActive)
         {
             // 아직 답변을 받는 중이라면 이 버튼은 '지금은 넘어가기'다 — SkipOralCheck이 맡는다.
@@ -319,7 +350,13 @@ public partial class AIAssistantBrain
         }
 
         OralPhase = OralCheckPhase.Hidden;
+        IsOralNoteReady = false;
         OralEvidence = "";
+        if (reviewed)
+        {
+            _completionOralReviewed = true;
+            if (session != null) session.FinishPendingCompletion();
+        }
     }
 
     private void HandleOralBackRequested()
@@ -330,10 +367,12 @@ public partial class AIAssistantBrain
 
     private void CancelOralCheck()
     {
+        if (session != null) session.CancelPendingCompletion();
         OralRunId++; // 같은 사건을 다시 시작해도 이전 답변이 새 퀴즈에 섞이지 않는다.
         if (_oralRoutine != null) StopCoroutine(_oralRoutine);
         ReleaseOralCheck();
         OralPhase = OralCheckPhase.Hidden;
+        IsOralNoteReady = false;
     }
 
     private void ReleaseOralCheck()

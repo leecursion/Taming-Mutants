@@ -581,6 +581,7 @@ public partial class AIAssistantBrain : MonoBehaviour
 
     private void HandleQuestStarted(QuestDefinition quest)
     {
+        _completionOralReviewed = false;
         // 직전 사건에서 나간 채 아직 도착하지 않은 답이 있다면 여기서 끊는다 — 그게 지금
         // 막 시작한 새 사건의 브리핑 뒤에 뒤늦게 끼어들지 않도록.
         _conversationGeneration++;
@@ -671,7 +672,8 @@ public partial class AIAssistantBrain : MonoBehaviour
         // 그 사이 사용자가 '이전'으로 나갔거나 다른 사건을 새로 골랐을 수 있다(대화 세대가
         // 바뀐다) — 그때는 지금 걸려 있는 게 이 코루틴이 기다리던 그 단계가 아니므로 넘기지 않는다.
         if (generation != _conversationGeneration) yield break;
-        if (session != null && session.CurrentStage == QuestManagerSpatialUI.QuestStage.Quest1_DiseaseAnalysis)
+        if (session != null && !session.IsCompletionPending && !IsOralCheckActive &&
+            session.CurrentStage == QuestManagerSpatialUI.QuestStage.Quest1_DiseaseAnalysis)
             session.CompleteCurrentStage();
     }
 

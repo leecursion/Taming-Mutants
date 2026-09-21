@@ -515,14 +515,13 @@ public class DockingQuestController : MonoBehaviour
     /// </summary>
     private IEnumerator CompleteAfterSuccessRoutine()
     {
-        yield return new WaitForSeconds(completionDelaySeconds);
-
-        // 노트가 닫힐 때까지(학습자가 결과를 읽고 넘어갈 때까지) 기다린다. 채점이 끝나면
-        // IsOralCheckActive는 곧바로 꺼지지만 결과 노트는 그대로 떠 있으므로 이것만 보면 이르다.
         var brain = FindFirstObjectByType<AIAssistantBrain>();
-        while (brain != null && (brain.IsOralCheckActive || brain.OralPhase != OralCheckPhase.Hidden))
-            yield return null;
+        int generation = brain != null ? brain.ConversationGeneration : 0;
+        yield return new WaitForSeconds(completionDelaySeconds);
+        if (brain != null && generation != brain.ConversationGeneration) yield break;
 
+        // 질문 대기는 QuestSession이 모든 완료 경로에 공통으로 적용한다.
+        // 여기서 별도로 기다리면 질문 취소 후 완료 요청을 다시 만들어 버린다.
         CompleteVerification();
     }
 
