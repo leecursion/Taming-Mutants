@@ -59,3 +59,56 @@ test('docking commands require explicit candidate/site and never contain model c
   assert.throws(()=>validateIntent({action:'docking_site',siteSelection:'ATP pocket'}));
   assert.equal(validateIntent({action:'dock'}).action,'dock');
 });
+
+test('container ligand lookup downloads PubChem data at the edge and preserves verified provenance',async()=>{
+  const old=globalThis.fetch; const urls=[]; const forwarded=[];
+  globalThis.fetch=async url=>{
+    urls.push(String(url));
+    return String(url).endsWith('/cids/JSON')?Response.json({IdentifierList:{CID:[2244]}}):new Response('verified SDF');
+  };
+  const DOCKING={idFromName:name=>name,get:()=>({fetch:async(url,init)=>{
+    forwarded.push(JSON.parse(init.body));
+    return Response.json({ligand:{cid:'',source:'input',atoms:[{element:'C'}],sdf:'prepared SDF'}});
+  }})};
+  try {
+    for(const query of ['aspirin','CID:2244']) {
+      const response=await worker.fetch(request({op:'ligand',query}),{APP_TOKEN:'client',DOCKING});
+      assert.equal(response.status,200);
+      const {ligand}=await response.json();
+      assert.equal(ligand.cid,'2244'); assert.equal(ligand.source,'PubChem CID 2244');
+      assert.equal(ligand.sdf,'prepared SDF'); assert.equal(ligand.atoms.length,1);
+    }
+    assert.match(urls[0],/name\/aspirin\/cids\/JSON$/);
+    assert.match(urls[2],/cid\/2244\/cids\/JSON$/);
+    assert.ok(forwarded.every(body=>body.query===''&&body.sdf==='verified SDF'));
+  } finally {globalThis.fetch=old;}
+});
+
+test('PubChem failures and ambiguous results never reach the chemistry container',async()=>{
+  const old=globalThis.fetch;
+  const DOCKING={idFromName:()=>{throw Error('must not forward');}};
+  try {
+    for(const [status,expected] of [[404,400],[403,502],[429,502],[503,502]]) {
+      globalThis.fetch=async()=>new Response('unavailable',{status});
+      const response=await worker.fetch(request({op:'ligand',query:'aspirin'}),{APP_TOKEN:'client',DOCKING});
+      assert.equal(response.status,expected);
+    }
+    globalThis.fetch=async()=>Response.json({IdentifierList:{CID:[1,2]}});
+    assert.equal((await worker.fetch(request({op:'ligand',query:'ambiguous'}),{APP_TOKEN:'client',DOCKING})).status,400);
+  } finally {globalThis.fetch=old;}
+});
+
+test('explicit structures bypass PubChem and stereo choices remain choices',async()=>{
+  const old=globalThis.fetch; let downloads=0;
+  globalThis.fetch=async url=>{downloads++;return String(url).endsWith('/cids/JSON')?Response.json({IdentifierList:{CID:[1]}}):new Response('SDF');};
+  const choices={status:'needs_selection',choices:[{query:'SMILES:CCO'}]};
+  const DOCKING={idFromName:name=>name,get:()=>({fetch:async()=>Response.json(choices)})};
+  try {
+    for(const body of [{query:'SMILES:CCO'},{query:'CCD:BNZ'},{sdf:'uploaded SDF'}]) {
+      assert.deepEqual(await (await worker.fetch(request({op:'ligand',...body}),{APP_TOKEN:'client',DOCKING})).json(),choices);
+    }
+    assert.equal(downloads,0);
+    assert.deepEqual(await (await worker.fetch(request({op:'ligand',query:'lactic acid'}),{APP_TOKEN:'client',DOCKING})).json(),choices);
+    assert.equal(downloads,2);
+  } finally {globalThis.fetch=old;}
+});

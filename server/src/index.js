@@ -91,14 +91,35 @@ const UPSTAGE_CHAT_URL = "https://api.upstage.ai/v1/chat/completions";
 // 두 번 시도해도 24초라 클라이언트가 포기하는 30초(OralCheckClient.timeoutSeconds) 안에 든다.
 const GRADER_TIMEOUT_MS = 12000;
 
-async function fetchUpstream(url, init, timeoutMs = UPSTREAM_TIMEOUT_MS) {
-  try {
-    return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-  } catch (e) {
-    if (e.name === "TimeoutError" || e.name === "AbortError") return null;
-    throw e;
+async function fetchUpstream(url, init, timeoutMs = UPSTREAM_TIMEOUT_MS, maxAttempts = 1) {
+  // 재시도를 포함해 Unity의 30초 제한보다 먼저 끝낸다.
+  const deadline = Date.now() + (maxAttempts > 1 ? 25000 : timeoutMs);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    const signal = AbortSignal.timeout(Math.min(timeoutMs, remaining));
+    try {
+      const response = await fetch(url, { ...init, signal });
+      // fetch는 헤더만 받아도 완료된다. 본문 읽기까지 같은 시간 제한 안에서 처리해야
+      // WAV 다운로드 중 발생한 AbortError가 바깥에서 일반 500으로 바뀌지 않는다.
+      const bytes = await response.arrayBuffer();
+      const buffered = new Response(bytes.byteLength ? bytes : null, {
+        status: response.status, statusText: response.statusText, headers: response.headers,
+      });
+      if (![500, 502, 503, 504].includes(response.status) || attempt + 1 === maxAttempts)
+        return buffered;
+    } catch (e) {
+      const timedOut = signal.aborted || e.name === "TimeoutError" || e.name === "AbortError";
+      if (attempt + 1 === maxAttempts) {
+        if (timedOut) return null;
+        throw new UpstreamConnectionError();
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
   }
 }
+
+class UpstreamConnectionError extends Error {}
 
 const TTS_VOICES = new Set([
   "alloy", "ash", "ballad", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer", "verse",
@@ -129,6 +150,8 @@ export default {
         default:                  return json({ error: "없는 경로입니다." }, 404);
       }
     } catch (e) {
+      if (e instanceof UpstreamConnectionError)
+        return json({ error: "AI 서비스에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요." }, 502);
       // 예외 내용을 그대로 흘리면 상류 응답에 키가 섞여 나올 수 있다. 로그에만 남긴다.
       console.error(url.pathname, e);
       return json({ error: "서버 내부 오류" }, 500);
@@ -172,7 +195,7 @@ async function handleChat(request, env) {
       max_tokens: 512,
       stream: false,
     }),
-  });
+  }, UPSTREAM_TIMEOUT_MS, 2);
 
   if (!upstream) return json({ error: "LLM 응답이 너무 늦습니다." }, 504);
   if (!upstream.ok) {
@@ -350,7 +373,7 @@ async function handleTts(request, env) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
-  });
+  }, UPSTREAM_TIMEOUT_MS, 2);
 
   if (!upstream) return json({ error: "음성 합성 응답이 너무 늦습니다." }, 504);
   if (!upstream.ok) {

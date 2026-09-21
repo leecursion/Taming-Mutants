@@ -124,6 +124,7 @@ public class OpenAiTtsClient : TextToSpeechBackend
 
     private Coroutine _running;
     private Action _pendingComplete;
+    private float _retryAfter;
 
     private void Awake()
     {
@@ -215,7 +216,8 @@ public class OpenAiTtsClient : TextToSpeechBackend
     /// </summary>
     public override void Prewarm(string text)
     {
-        if (!IsConfigured || cacheSize <= 0 || string.IsNullOrWhiteSpace(text)) return;
+        if (!IsConfigured || cacheSize <= 0 || string.IsNullOrWhiteSpace(text)
+            || Time.realtimeSinceStartup < _retryAfter) return;
 
         string trimmed = text.Length > maxCharacters ? text.Substring(0, maxCharacters) : text;
         if (GetCached(trimmed) != null) return;
@@ -229,18 +231,23 @@ public class OpenAiTtsClient : TextToSpeechBackend
 
     private IEnumerator PrewarmRoutine(string text, string key)
     {
-        AudioClip clip = null;
-        yield return SynthesizeRoutine(text, result => clip = result);
-
-        _prewarming.Remove(key);
-
-        // 미리 받기가 실패해도 조용히 넘어간다. 실제로 읽을 때 다시 시도하고,
-        // 그때 실패하면 그 경로에서 이미 경고를 남긴다.
-        if (clip != null) StoreCached(text, clip);
+        try
+        {
+            AudioClip clip = null;
+            yield return SynthesizeRoutine(text, result => clip = result);
+            if (clip != null) StoreCached(text, clip);
+        }
+        finally
+        {
+            _prewarming.Remove(key);
+        }
     }
 
     private IEnumerator SpeakRoutine(string text)
     {
+        // Reuse an in-flight prewarm instead of synthesizing the same sentence twice.
+        string key = CacheKey(text);
+        while (_prewarming.Contains(key)) yield return null;
         AudioClip clip = GetCached(text);
 
         if (clip == null)
@@ -278,6 +285,11 @@ public class OpenAiTtsClient : TextToSpeechBackend
 
     private IEnumerator SynthesizeRoutine(string text, Action<AudioClip> onReady)
     {
+        if (Time.realtimeSinceStartup < _retryAfter)
+        {
+            onReady(null);
+            yield break;
+        }
         string body = BuildRequestJson(text);
         if (logTraffic) Debug.Log($"[OpenAiTtsClient] 요청\n{body}", this);
 
@@ -302,6 +314,8 @@ public class OpenAiTtsClient : TextToSpeechBackend
 
             if (request.result != UnityWebRequest.Result.Success)
             {
+                if (request.responseCode == 0 || request.responseCode == 429 || request.responseCode >= 500)
+                    _retryAfter = Time.realtimeSinceStartup + 15f;
                 // 오류일 때는 본문이 오디오가 아니라 JSON이라 그대로 읽어도 된다.
                 string detail = request.downloadHandler != null ? request.downloadHandler.text : request.error;
                 if (!string.IsNullOrEmpty(detail) && detail.Length > 200) detail = detail.Substring(0, 200);
@@ -336,7 +350,7 @@ public class OpenAiTtsClient : TextToSpeechBackend
         builder.Append(",\"input\":").Append(Quote(text));
         // wav로 받아야 WavCodec이 그대로 읽는다. mp3는 플랫폼별 디코딩 지원이 갈린다.
         builder.Append(",\"response_format\":\"wav\"");
-        if (!Mathf.Approximately(speed, 1f)) builder.Append(",\"speed\":").Append(speed.ToString("0.00"));
+        if (!Mathf.Approximately(speed, 1f)) builder.Append(",\"speed\":").Append(speed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
 
         // 말투 지시. 구형 모델(tts-1 등)은 이 항목을 모르고 400으로 거절하므로,
         // 비워두면 아예 넣지 않는다.
