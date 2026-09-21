@@ -44016,7 +44016,7 @@ MonoBehaviour:
   useOralCheck: 1
   oralCheckClient: {fileID: 0}
   maxOralRetries: 1
-  allowTypedOralAnswersWithoutMicrophone: 0
+  allowTypedOralAnswersWithoutMicrophone: 1
   oralIntroLine: "\uB9C8\uC9C0\uB9C9\uC73C\uB85C \uC5F0\uAD6C\uC6D0\uB2D8\uC758 \uC0DD\uAC01\uC744
     \uB4E4\uB824\uC8FC\uC138\uC694."
   oralListenPrompt: "\uB9C8\uC774\uD06C\uB85C \uB9D0\uD55C \uB4A4, \uC54C\uC544\uB4E4\uC740
