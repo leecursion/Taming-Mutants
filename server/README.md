@@ -110,6 +110,12 @@ npx wrangler tail
 
 ## 운영
 
+배포 환경의 PubChem 이름/CID 검색과 SDF 다운로드는 Worker에서 수행하고,
+검증된 구조를 도킹 컨테이너에 전달해 3D 좌표를 준비한다. 응답에는 PubChem CID와
+출처가 유지된다. 로컬 `DOCKING_SERVICE_URL` 경로에서는 Python 서비스가 직접
+PubChem에 연결한다. PubChem의 404(검색 결과 없음)와 403/429/5xx(외부 서비스 오류)는
+구분하며, 외부 서비스 오류를 분자 이름이 잘못된 것으로 안내하지 않는다.
+
 Worker와 도킹 컨테이너는 한 덩어리로 배포·관리한다. 아래 명령은 모두 `server/`에서 실행한다.
 
 ```

@@ -1,12 +1,27 @@
 """Non-covalent, rigid-receptor docking. Coordinates remain in PDB Angstroms."""
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+
+
+class PubChemError(Exception):
+    """An upstream failure must not be reported as an unknown molecule."""
+
+
+def check_pubchem_response(response):
+    if response.status_code == 200:
+        return
+    if response.status_code == 404:
+        raise ValueError('PubChem에서 후보를 찾지 못했어요. 정확한 영문 이름이나 CID를 입력해 주세요.')
+    logging.error('PubChem upstream HTTP %s; location=%s; body=%s',
+                  response.status_code, response.headers.get('location', ''), response.text[:500])
+    raise PubChemError(f'PubChem 연결 오류 (HTTP {response.status_code}). 잠시 후 다시 시도해 주세요.')
 
 
 def receptor_selection(pdb, chains):
@@ -99,14 +114,14 @@ def prepare_ligand(query='', sdf=''):
         base = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/'
         with httpx.Client(timeout=20, follow_redirects=False) as client:
             response = client.get(base + namespace + '/' + quote(value, safe='') + '/cids/JSON')
-            if response.status_code != 200:
-                raise ValueError('PubChem에서 후보를 찾지 못했어요. 정확한 영문 이름이나 CID를 입력해 주세요.')
+            check_pubchem_response(response)
             ids = response.json().get('IdentifierList', {}).get('CID', [])
             if len(ids) != 1:
                 raise ValueError('여러 구조가 검색됐어요. 원하는 입체형의 PubChem CID를 입력해 주세요.')
             cid = str(ids[0])
             response = client.get(base + 'cid/' + cid + '/SDF?record_type=2d')
-            if response.status_code != 200 or len(response.content) > 200000:
+            check_pubchem_response(response)
+            if len(response.content) > 200000:
                 raise ValueError('후보 분자의 구조를 내려받지 못했어요.')
             mol = Chem.MolFromMolBlock(response.text, removeHs=False)
         title, source = query + ' · CID ' + cid, 'PubChem CID ' + cid

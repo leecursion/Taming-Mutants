@@ -17,7 +17,7 @@ import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from chemistry import prepare_ligand, receptor_selection, validate_box, StereoSelectionRequired
+from chemistry import prepare_ligand, receptor_selection, validate_box, StereoSelectionRequired, PubChemError
 
 app = FastAPI()
 jobs = {}
@@ -167,6 +167,8 @@ async def docking(request: Request):
         if not isinstance(body, dict):
             raise ValueError('잘못된 요청입니다.')
         return await asyncio.to_thread(dispatch, body)
+    except PubChemError as error:
+        return JSONResponse({'error': str(error)}, status_code=502)
     except ValueError as error:
         return JSONResponse({'error': str(error)[:300]}, status_code=400)
     except httpx.RequestError:

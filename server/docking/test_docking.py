@@ -12,6 +12,17 @@ def pdb_fixture():
 
 
 class ChemistryTests(unittest.TestCase):
+    def test_pubchem_outage_is_not_reported_as_missing_molecule(self):
+        import httpx
+        from chemistry import PubChemError, check_pubchem_response
+        for status in (301, 403, 429, 500, 503):
+            with self.subTest(status=status), self.assertLogs(level='ERROR'):
+                with self.assertRaises(PubChemError):
+                    check_pubchem_response(httpx.Response(status, text='upstream failure'))
+        with self.assertRaises(ValueError):
+            check_pubchem_response(httpx.Response(404))
+        check_pubchem_response(httpx.Response(200))
+
     def test_undefined_stereo_returns_selectable_structures_without_changing_specified_centers(self):
         from chemistry import StereoSelectionRequired
         from rdkit import Chem
